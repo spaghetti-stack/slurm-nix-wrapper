@@ -1,19 +1,30 @@
 {
   description = "Slurm wrappers for transparent nix develop in HPC jobs";
 
-  outputs = { self }: {
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
+
+  outputs = { self, nixpkgs }: {
     lib.mkSlurmWrappers = { pkgs }:
       let
         real_srun   = "/run/current-system/sw/bin/srun";
         real_salloc = "/run/current-system/sw/bin/salloc";
         real_sbatch = "/run/current-system/sw/bin/sbatch";
+        srunWrapperLib = builtins.readFile ./srun-wrapper-lib.sh;
+        sbatchWrapperLib = builtins.readFile ./sbatch-wrapper-lib.sh;
 
         # Inside a job: wraps each srun task in nix develop so remote nodes
         # fetch required packages from the binary cache on demand.
         # Outside a job: passes through to real srun (use salloc first).
         srun = pkgs.writeShellScriptBin "srun" ''
           if [ -n "$SLURM_NODELIST" ] && [ -n "$SLURM_NIX_FLAKE" ]; then
-            exec ${real_srun} nix develop "$SLURM_NIX_FLAKE" -c "$@"
+            ${srunWrapperLib}
+            split_srun_args "$@"
+
+            if [ "''${#CMD_ARGS[@]}" -eq 0 ]; then
+              exec ${real_srun} "''${SRUN_ARGS[@]}"
+            fi
+
+            exec ${real_srun} "''${SRUN_ARGS[@]}" nix develop "$SLURM_NIX_FLAKE" -c "''${CMD_ARGS[@]}"
           else
             exec ${real_srun} "$@"
           fi
@@ -31,34 +42,20 @@
         # The submitted script needs no nix boilerplate.
         sbatch = pkgs.writeShellScriptBin "sbatch" ''
           ORIG_ARGS=("$@")
-          FLAKE=""
-          SCRIPT=""
-          PASSTHROUGH=()
-
-          while [ $# -gt 0 ]; do
-            case "$1" in
-              --flake)   FLAKE="$2"; shift 2 ;;
-              --flake=*) FLAKE="''${1#--flake=}"; shift ;;
-              *)
-                if [ -z "$SCRIPT" ] && [ -f "$1" ]; then
-                  SCRIPT="$1"
-                else
-                  PASSTHROUGH+=("$1")
-                fi
-                shift ;;
-            esac
-          done
+          ${sbatchWrapperLib}
+          split_sbatch_args "$@"
 
           if [ -z "$FLAKE" ] && [ -f "$(pwd)/flake.nix" ]; then
             FLAKE="$(pwd)"
           fi
 
-          if [ -z "$SCRIPT" ] || [ -z "$FLAKE" ]; then
+          if [ -z "$SCRIPT" ] || [ -z "$FLAKE" ] || [ ! -f "$SCRIPT" ]; then
             exec ${real_sbatch} "''${ORIG_ARGS[@]}"
           fi
 
           FLAKE_ABS=$(realpath "$FLAKE")
           SCRIPT_ABS=$(realpath "$SCRIPT")
+          detect_script_runner "$SCRIPT_ABS"
           WRAPPER=$(mktemp --suffix=.sh)
 
           {
@@ -66,11 +63,19 @@
             grep '^#SBATCH' "$SCRIPT_ABS" 2>/dev/null || true
             printf '\n'
             printf "export SLURM_NIX_FLAKE='%s'\n" "$FLAKE_ABS"
-            printf "exec nix develop '%s' -c bash '%s'\n" "$FLAKE_ABS" "$SCRIPT_ABS"
+            printf 'exec nix develop %q -c' "$FLAKE_ABS"
+            for arg in "''${SCRIPT_RUNNER[@]}"; do
+              printf ' %q' "$arg"
+            done
+            printf ' %q' "$SCRIPT_ABS"
+            for arg in "''${SCRIPT_ARGS[@]}"; do
+              printf ' %q' "$arg"
+            done
+            printf '\n'
           } > "$WRAPPER"
           chmod +x "$WRAPPER"
 
-          ${real_sbatch} "''${PASSTHROUGH[@]}" "$WRAPPER"
+          ${real_sbatch} "''${SBATCH_ARGS[@]}" "$WRAPPER"
           EXIT=$?
           rm -f "$WRAPPER"
           exit $EXIT
@@ -79,5 +84,21 @@
       in {
         inherit srun salloc sbatch;
       };
+    checks.x86_64-linux.srun-wrapper-tests =
+      let
+        pkgs = import nixpkgs { system = "x86_64-linux"; };
+      in
+      pkgs.runCommand "srun-wrapper-tests" { } ''
+        ${pkgs.bash}/bin/bash ${./tests/srun-wrapper-tests.sh}
+        touch $out
+      '';
+    checks.x86_64-linux.sbatch-wrapper-tests =
+      let
+        pkgs = import nixpkgs { system = "x86_64-linux"; };
+      in
+      pkgs.runCommand "sbatch-wrapper-tests" { } ''
+        ${pkgs.bash}/bin/bash ${./tests/sbatch-wrapper-tests.sh}
+        touch $out
+      '';
   };
 }
