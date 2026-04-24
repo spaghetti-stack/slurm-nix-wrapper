@@ -1,89 +1,83 @@
 {
-  description = "Slurm wrappers that auto-copy nix closures to compute nodes";
+  description = "Slurm wrappers for transparent nix develop in HPC jobs";
 
   outputs = { self }: {
-    # Export the wrapper builder function
-    lib.mkSlurmWrappers = { pkgs, packages }:
+    lib.mkSlurmWrappers = { pkgs }:
       let
-        # Bundle all packages for copying to compute nodes
-        closurePaths = pkgs.symlinkJoin {
-          name = "slurm-closure-paths";
-          paths = packages;
-        };
-
-        # Real slurm binaries (avoid calling wrapper recursively)
-        real_srun = "/run/current-system/sw/bin/srun";
+        real_srun   = "/run/current-system/sw/bin/srun";
         real_salloc = "/run/current-system/sw/bin/salloc";
-        real_scontrol = "/run/current-system/sw/bin/scontrol";
+        real_sbatch = "/run/current-system/sw/bin/sbatch";
 
-        # Helper script to copy closure to all allocated nodes
-        copy-closure = pkgs.writeShellScript "copy-closure" ''
-          if [ -n "$SLURM_NODELIST" ]; then
-            echo "Copying nix closure to allocated nodes..."
-            for node in $(${real_scontrol} show hostnames "$SLURM_NODELIST"); do
-              echo "  -> $node"
-              nix copy --to "ssh://$node" "${closurePaths}" 2>/dev/null || true
-            done
-            echo "Done."
-          fi
-        '';
-
-        # Wrapper for srun that copies nix closure to allocated nodes first
+        # Inside a job: wraps each srun task in nix develop so remote nodes
+        # fetch required packages from the binary cache on demand.
+        # Outside a job: passes through to real srun (use salloc first).
         srun = pkgs.writeShellScriptBin "srun" ''
-          if [ -n "$SLURM_NODELIST" ]; then
-            # Already in an allocation - copy and run
-            ${copy-closure}
-            echo "Running: srun $*"
-            exec ${real_srun} "$@"
+          if [ -n "$SLURM_NODELIST" ] && [ -n "$SLURM_NIX_FLAKE" ]; then
+            exec ${real_srun} nix develop "$SLURM_NIX_FLAKE" -c "$@"
           else
-            # Not in allocation - parse args for salloc (resource args only)
-            SALLOC_ARGS=""
-            ARGS=("$@")
-            i=0
-            while [ $i -lt ''${#ARGS[@]} ]; do
-              arg="''${ARGS[$i]}"
-              case "$arg" in
-                -N|--nodes|-n|--ntasks|--ntasks-per-node|-t|--time|-p|--partition|-w|--nodelist)
-                  # Space-separated: -N 2
-                  SALLOC_ARGS="$SALLOC_ARGS $arg ''${ARGS[$((i+1))]}"
-                  i=$((i+2))
-                  ;;
-                -N=*|--nodes=*|-n=*|--ntasks=*|--ntasks-per-node=*|-t=*|--time=*|-p=*|--partition=*|-w=*|--nodelist=*)
-                  # Equals form: -N=2
-                  SALLOC_ARGS="$SALLOC_ARGS $arg"
-                  i=$((i+1))
-                  ;;
-                -N[0-9]*|-n[0-9]*|-t[0-9]*|-p[a-zA-Z]*|-w[a-zA-Z]*)
-                  # Concatenated form: -N2, -n4, -t60, -ppartition, -wnode
-                  SALLOC_ARGS="$SALLOC_ARGS $arg"
-                  i=$((i+1))
-                  ;;
-                *)
-                  i=$((i+1))
-                  ;;
-              esac
-            done
-            # Store all original args in env var using printf %q for proper escaping
-            export __SRUN_ORIG_ARGS=$(printf '%q ' "$@")
-            # Allocate, copy closures, then run srun with all original args via eval
-            exec ${real_salloc} $SALLOC_ARGS ${pkgs.bash}/bin/bash -c '
-              ${copy-closure}
-              echo "Running: srun $__SRUN_ORIG_ARGS"
-              eval "exec ${real_srun} $__SRUN_ORIG_ARGS"
-            '
+            exec ${real_srun} "$@"
           fi
         '';
 
-        # Wrapper for salloc that copies closure after allocation, then starts shell
+        # salloc passes through — SLURM_NIX_FLAKE from the nix develop shell
+        # is inherited by the allocation, so srun calls inside will pick it up.
         salloc = pkgs.writeShellScriptBin "salloc" ''
-          exec ${real_salloc} "$@" ${pkgs.bash}/bin/bash -c '
-            ${copy-closure}
-            exec ${pkgs.bash}/bin/bash
-          '
+          exec ${real_salloc} "$@"
+        '';
+
+        # Wraps sbatch to auto-detect the nix flake and run the job inside
+        # nix develop. Exports SLURM_NIX_FLAKE so srun calls inside the job
+        # can wrap remote tasks in nix develop automatically.
+        # The submitted script needs no nix boilerplate.
+        sbatch = pkgs.writeShellScriptBin "sbatch" ''
+          ORIG_ARGS=("$@")
+          FLAKE=""
+          SCRIPT=""
+          PASSTHROUGH=()
+
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --flake)   FLAKE="$2"; shift 2 ;;
+              --flake=*) FLAKE="''${1#--flake=}"; shift ;;
+              *)
+                if [ -z "$SCRIPT" ] && [ -f "$1" ]; then
+                  SCRIPT="$1"
+                else
+                  PASSTHROUGH+=("$1")
+                fi
+                shift ;;
+            esac
+          done
+
+          if [ -z "$FLAKE" ] && [ -f "$(pwd)/flake.nix" ]; then
+            FLAKE="$(pwd)"
+          fi
+
+          if [ -z "$SCRIPT" ] || [ -z "$FLAKE" ]; then
+            exec ${real_sbatch} "''${ORIG_ARGS[@]}"
+          fi
+
+          FLAKE_ABS=$(realpath "$FLAKE")
+          SCRIPT_ABS=$(realpath "$SCRIPT")
+          WRAPPER=$(mktemp --suffix=.sh)
+
+          {
+            printf '%s\n' '#!/usr/bin/env bash'
+            grep '^#SBATCH' "$SCRIPT_ABS" 2>/dev/null || true
+            printf '\n'
+            printf "export SLURM_NIX_FLAKE='%s'\n" "$FLAKE_ABS"
+            printf "exec nix develop '%s' -c bash '%s'\n" "$FLAKE_ABS" "$SCRIPT_ABS"
+          } > "$WRAPPER"
+          chmod +x "$WRAPPER"
+
+          ${real_sbatch} "''${PASSTHROUGH[@]}" "$WRAPPER"
+          EXIT=$?
+          rm -f "$WRAPPER"
+          exit $EXIT
         '';
 
       in {
-        inherit srun salloc copy-closure closurePaths;
+        inherit srun salloc sbatch;
       };
   };
 }
