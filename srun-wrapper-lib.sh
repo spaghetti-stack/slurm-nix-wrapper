@@ -68,3 +68,11 @@ split_srun_args() {
     fi
   done
 }
+
+warmup_node() {
+  export XDG_CACHE_HOME="${TMPDIR:-/tmp}"
+  echo "  -> $(hostname)"
+  local n
+  n=$(nix develop "$SLURM_NIX_FLAKE" -c true 2>&1 >/dev/null | grep -c "^copying" || true)
+  echo "  <- $(hostname) done ($n paths)"
+}

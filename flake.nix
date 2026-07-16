@@ -12,22 +12,27 @@
         srunWrapperLib = builtins.readFile ./srun-wrapper-lib.sh;
         sbatchWrapperLib = builtins.readFile ./sbatch-wrapper-lib.sh;
 
-        # Inside a job: wraps each srun task in nix develop so remote nodes
-        # fetch required packages from the binary cache on demand.
-        # Outside a job: passes through to real srun (use salloc first).
+        # Outside a job: insert nix develop before the user command so
+        # real_srun handles allocation. Each node fetches packages on demand.
         srun = pkgs.writeShellScriptBin "srun" ''
-          if [ -n "$SLURM_NODELIST" ] && [ -n "$SLURM_NIX_FLAKE" ]; then
-            ${srunWrapperLib}
-            split_srun_args "$@"
+          ${srunWrapperLib}
+          split_srun_args "$@"
 
-            if [ "''${#CMD_ARGS[@]}" -eq 0 ]; then
-              exec ${real_srun} "''${SRUN_ARGS[@]}"
+          if [ -z "$SLURM_NIX_FLAKE" ]; then
+            if [ -f "$(pwd)/flake.nix" ]; then
+              export SLURM_NIX_FLAKE="$(pwd)"
+            else
+              exec ${real_srun} "$@"
             fi
-
-            exec ${real_srun} "''${SRUN_ARGS[@]}" nix develop "$SLURM_NIX_FLAKE" -c "''${CMD_ARGS[@]}"
-          else
-            exec ${real_srun} "$@"
           fi
+
+          if [ "''${#CMD_ARGS[@]}" -eq 0 ]; then
+            exec ${real_srun} "''${SRUN_ARGS[@]}"
+          fi
+
+          ${real_srun} "''${SRUN_ARGS[@]}" bash -c '${srunWrapperLib}
+warmup_node'
+          exec ${real_srun} "''${SRUN_ARGS[@]}" "''${CMD_ARGS[@]}"
         '';
 
         # salloc passes through — SLURM_NIX_FLAKE from the nix develop shell
