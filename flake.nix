@@ -30,8 +30,10 @@
             exec ${real_srun} "''${SRUN_ARGS[@]}"
           fi
 
+          echo "Copying nix closure to allocated nodes..."
           ${real_srun} "''${SRUN_ARGS[@]}" bash -c '${srunWrapperLib}
-warmup_node'
+          warmup_node'
+          echo "Done."
           exec ${real_srun} "''${SRUN_ARGS[@]}" "''${CMD_ARGS[@]}"
         '';
 
