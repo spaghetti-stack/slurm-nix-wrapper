@@ -4,18 +4,18 @@ Transparent `nix develop` integration for Slurm HPC clusters running NixOS.
 
 ## How it works
 
-1. User runs `nix develop` on the login node — this sets `SLURM_NIX_FLAKE`,
-   `PATH`, and other dev-shell variables in the environment.
+1. User runs `nix develop` on the login node — this sets `PATH` to include
+   `/nix/store/<hash>-pkg/bin` entries.
 
 2. User submits jobs with **unmodified** `srun`, `salloc`, or `sbatch`.
    Slurm passes the environment (including the dev-shell `PATH`) to the job.
 
-3. A small **Prolog script** runs on each compute node before the job starts.
-   It calls `nix develop <flake> -c true` to populate `/nix/store` with the
-   required paths.  Nix skips paths that are already present.
+3. A small **TaskProlog** script runs on each compute node before each task.
+   It scans `PATH` for `/nix/store/...` entries and calls
+   `nix-store --realise` on any that are missing, pulling them from the
+   configured substituters (typically the head node).
 
-The task then runs with the correct `PATH` — the store paths are now local,
-so all binaries and libraries resolve.
+4. The task runs with the correct `PATH` — store paths are now local.
 
 ## Deployment
 
@@ -24,17 +24,15 @@ so all binaries and libraries resolve.
 {
   inputs.slurm-nix-wrapper.url = "...";
 
-  # In your NixOS configuration:
   imports = [ slurm-nix-wrapper.nixosModules.default ];
   services.slurm-nix-wrapper.enable = true;
 }
 ```
 
-Then add to your `slurm.conf`:
+Add to your `slurm.conf`:
 
 ```
-Prolog=/etc/slurm/nix-prolog.sh
-PrologFlags=Alloc
+TaskProlog=/etc/slurm/nix-prolog.sh
 ```
 
-Requires Slurm ≥ 20.11 (`PrologFlags=Alloc`).
+No other changes needed.  Users just `nix develop` before `srun` / `salloc` / `sbatch`.

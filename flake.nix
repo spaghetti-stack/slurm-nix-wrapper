@@ -41,8 +41,7 @@
               ''
                 slurm-nix-wrapper: add the following to your slurm.conf:
 
-                  Prolog=${cfg.prologPath}
-                  PrologFlags=Alloc
+                  TaskProlog=${cfg.prologPath}
               ''
             ];
           };
