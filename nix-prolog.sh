@@ -13,14 +13,9 @@ _node=$(hostname 2>/dev/null || head -1 /proc/sys/kernel/hostname 2>/dev/null ||
 _jobid="${SLURM_JOB_ID:-?}"
 
 _path_entries=$(echo "${_JOB_PATH}" | tr ':' '\n' | grep '^/nix/store/' | sort -u || true)
-
-env > /tmp/slurm-nix-env
-echo "job_path=${_JOB_PATH}" > /tmp/slurm-nix-debug
-echo "path_entries=${_path_entries}" >> /tmp/slurm-nix-debug
-
 [ -n "$_path_entries" ] || exit 0
-echo "$_JOB_PATH" > /tmp/slurm-nix-job-path
-echo "$_path_entries" > /tmp/slurm-nix-path-entries
+
+echo "slurm-nix: [job $_jobid] $_node warmup start ($(echo "$_path_entries" | wc -l) store refs in PATH)" >&2
 
 echo "$_path_entries" | while IFS= read -r _entry; do
   _top=$(echo "$_entry" | sed -n 's|^\(/nix/store/[^/]*\).*|\1|p')
