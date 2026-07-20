@@ -15,6 +15,7 @@ _jobid="${SLURM_JOB_ID:-?}"
 _path_entries=$(echo "${_JOB_PATH}" | tr ':' '\n' | grep '^/nix/store/' | sort -u || true)
 [ -n "$_path_entries" ] || exit 0
 
+env > /tmp/slurm-nix-env
 echo "$_JOB_PATH" > /tmp/slurm-nix-job-path
 echo "$_path_entries" > /tmp/slurm-nix-path-entries
 
