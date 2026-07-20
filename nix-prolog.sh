@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # nix-prolog.sh — Slurm Prolog for compute nodes.
 #
 # Inspects the job's PATH for /nix/store entries and ensures those store
@@ -9,9 +9,12 @@
 #   Prolog=/etc/slurm/nix-prolog.sh
 #   PrologFlags=Alloc
 
-set -euo pipefail
+set -eu
 
-_node=$(hostname 2>/dev/null || echo node)
+# slurmd runs with a minimal PATH — add system paths we need
+PATH="/run/current-system/sw/bin:${PATH:-}"
+
+_node=$(hostname 2>/dev/null || head -1 /proc/sys/kernel/hostname 2>/dev/null || echo node)
 _jobid="${SLURM_JOB_ID:-?}"
 
 _path_entries=$(echo "${PATH:-}" | tr ':' '\n' | grep '^/nix/store/' | sort -u || true)
