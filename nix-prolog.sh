@@ -1,17 +1,8 @@
 #!/bin/sh
-# nix-prolog.sh — Slurm Prolog for compute nodes.
-#
-# Inspects the job's PATH for /nix/store entries and ensures those store
-# paths exist on the local node.  No flake variable needed — any
-# nix-managed environment warms up automatically.
-#
-# Deployment (slurm.conf):
-#   Prolog=/etc/slurm/nix-prolog.sh
-#   PrologFlags=Alloc
-
 set -eu
 
-# slurmd runs with a minimal PATH — add system paths we need
+touch /tmp/slurm-nix-prolog-ran
+
 PATH="/run/current-system/sw/bin:${PATH:-}"
 
 _node=$(hostname 2>/dev/null || head -1 /proc/sys/kernel/hostname 2>/dev/null || echo node)
