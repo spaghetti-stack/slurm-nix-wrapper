@@ -13,9 +13,12 @@ _node=$(hostname 2>/dev/null || head -1 /proc/sys/kernel/hostname 2>/dev/null ||
 _jobid="${SLURM_JOB_ID:-?}"
 
 _path_entries=$(echo "${_JOB_PATH}" | tr ':' '\n' | grep '^/nix/store/' | sort -u || true)
-[ -n "$_path_entries" ] || exit 0
 
 env > /tmp/slurm-nix-env
+echo "job_path=${_JOB_PATH}" > /tmp/slurm-nix-debug
+echo "path_entries=${_path_entries}" >> /tmp/slurm-nix-debug
+
+[ -n "$_path_entries" ] || exit 0
 echo "$_JOB_PATH" > /tmp/slurm-nix-job-path
 echo "$_path_entries" > /tmp/slurm-nix-path-entries
 
