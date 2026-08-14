@@ -19,6 +19,9 @@
       nixosModules.default = { config, lib, pkgs, ... }:
         let
           cfg = config.services.slurm-nix-wrapper;
+          hasTaskProlog = lib.any (
+            line: builtins.match "[[:space:]]*TaskProlog[[:space:]]*=.*" line != null
+          ) (lib.splitString "\n" config.services.slurm.extraConfig);
         in
         {
           options.services.slurm-nix-wrapper = with lib; {
@@ -37,13 +40,11 @@
               mode = "0555";
             };
 
-            warnings = [
-              ''
-                slurm-nix-wrapper: add the following to your slurm.conf:
+            warnings = lib.optional (!hasTaskProlog) ''
+              slurm-nix-wrapper: add the following to your slurm.conf:
 
-                  TaskProlog=${cfg.prologPath}
-              ''
-            ];
+                TaskProlog=${cfg.prologPath}
+            '';
           };
         };
 
@@ -53,15 +54,15 @@
           prolog="${self.packages.${pkgs.system}.nixProlog}/bin/nix-prolog"
 
           # 1. No PATH set —> exits 0
-          PATH="" bash "$prolog" && echo "PASS: empty PATH" || { echo "FAIL: empty PATH"; exit 1; }
+          PATH="" ${pkgs.bash}/bin/bash "$prolog" && echo "PASS: empty PATH" || { echo "FAIL: empty PATH"; exit 1; }
 
           # 2. PATH with no nix store entries —> exits 0
-          PATH="/usr/bin:/usr/local/bin" bash "$prolog" && echo "PASS: no nix paths" || { echo "FAIL: no nix paths"; exit 1; }
+          PATH="/usr/bin:/usr/local/bin" ${pkgs.bash}/bin/bash "$prolog" && echo "PASS: no nix paths" || { echo "FAIL: no nix paths"; exit 1; }
 
           # 3. PATH with nix store entries —> should not crash (nix-store
           #    might not be available in sandbox, but script handles it)
           PATH="/nix/store/ffffffffffffffffffffffffffffffff-fake-1.0/bin:/usr/bin" \
-            bash "$prolog" 2>/dev/null && echo "PASS: nix paths handled" || { echo "FAIL: nix paths crash"; exit 1; }
+            ${pkgs.bash}/bin/bash "$prolog" 2>/dev/null && echo "PASS: nix paths handled" || { echo "FAIL: nix paths crash"; exit 1; }
 
           touch $out
         '';
